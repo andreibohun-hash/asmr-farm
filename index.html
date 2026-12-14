@@ -83014,10 +83014,17 @@ const Stations=(()=>{
     const gate=group(scene,[0,-.214,6.874]),d=workshop(gate);
     for(const s of [-1,1])d.wood.block([s*.829,1.049,0],[.16,2.29,.17],'dbb281',.008);
     d.wood.block([0,2.176,0],[2.227,.153,.201],'d4b28e',.007);
-    for(let j=-5;j<=5;j++){
-      d.body.cylinder([j*.181,1.941,0],.001,.249,d.body.any(['af3821','f3cd56','f3f5dc','428589']),.101,3);
-      if(Math.abs(j)>3)Botany.frond(d.leaves,'flower',[j*.18,1.743,.121],.01,.036,.481,.417,'fdf5db',0,-.05,3);
+    // The yard camera looks steeply down. Fasten the cord to the near face
+    // of the lintel and fold the pennants outwards so the beam cannot hide them.
+    const cord=x=>[x,1.917+.274*x*x,.204-.102*x*x];
+    d.body.arc([-.88,-.44,0,.44,.88].map(cord),.016,'edcb83',6,18);
+    const flag=new T.CylinderGeometry(1,.006,1,4,1,true);
+    const cloth=['ce492c','f1b738','f8eab9','368886'];
+    for(let j=-4;j<=4;j++){
+      const [x,y,z]=cord(j*.18),lean=-.6+.048*Math.sin(j*3.25);
+      d.body.add(flag,[x+.044*x,y-.148,z+.104],[.083,.36,.022],cloth[(j+4)%4],[lean,0,.34*x],.18);
     }
+    for(const s of [-1,1])Botany.frond(d.leaves,'flower',[s*.866,1.921,.174],0,.243,.326,.398,'fffbe1',.014,s*.242,3);
     d.finish();
     const worker=Implements.artifact('hoe',true);
     scene.add(worker);
