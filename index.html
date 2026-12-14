@@ -17,7 +17,7 @@ html,body{height:100%;margin:0;padding:0;overscroll-behavior:none;overflow:hidde
 body{display:grid;place-items:center}
 [hidden]{display:none!important}
 #frame{position:relative;isolation:isolate;width:min(100vw,455px);height:100vh;height:100dvh;overflow:hidden;background:var(--spruce);--t:max(12px,env(safe-area-inset-top));--b:max(12px,env(safe-area-inset-bottom))}
-#cv{width:100%;height:100%;display:block;touch-action:none}
+#cv{width:100%;height:100%;display:block;touch-action:none;-webkit-touch-callout:none;overscroll-behavior:none}
 #loading{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;background:var(--spruce);color:var(--parchment)}
 #loading b{font-size:29px;font-weight:800}
 
@@ -66,6 +66,7 @@ font-size:13px;font-weight:850;box-shadow:0 3px 6px #27171258,0 1px 1px #110c076
 .workdock{display:flex;align-items:center;justify-content:flex-end;flex-direction:column;gap:10px;left:8px;right:8px}
 .hint{display:flex;justify-content:center;align-items:center;gap:8px;font-size:15px;line-height:1.23;font-weight:800;text-align:center;padding:7px 12px;color:#fff8df;text-shadow:0 1px 5px #140b00,0 0 12px #160d0099}
 .hint span:last-child{max-width:320px}
+.hint small{display:block;color:#ffefc8;font-size:12px;font-weight:700;line-height:1.26;margin-top:3px}
 .hint .gain{flex:none;padding:5px 9px;border-radius:18px;color:#fff8dd;background:#172b20c9}
 .actions{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-bottom:2px;max-width:414px}
 .chip,.tool{padding:0 13px;border-radius:21px;height:43px;line-height:1;font-size:14px}
@@ -80233,9 +80234,11 @@ const CFG = Object.freeze({
   TILLED:.88,                  // Crumble the last loose crumbs at the edge
   ROW_DONE:.87,                // Seam at each end of a furrow
   WATERED:.88,                 // Fill tiny dry gaps left by the shower
-  WATER_SKIP:.24,              // Fraction of growth contributed immediately by water
-  WATER_RATE:2.55,             // Growth rate at a watered plant
+  WATER_SKIP:.10,              // Fraction of growth contributed immediately by water
+  WATER_RATE:2.00,             // Growth rate at a watered plant
   WELL_RATE:1.50,              // Natural growth with the well
+  AIM_GAIN:1.52,               // Relative displacement, same middle speed as Garage Flip
+  AIM_MARGIN:14,               // Keep the tip visible near screen edges in CSS px
   TOOL_SIZE:1.40,              // Working reach after upgrading the hoe
   CAN_SIZE:1.5,                // Shower width with a new spout
   HELP_MS:28500,               // Time for one assistant to prepare an empty plot
@@ -80262,10 +80265,10 @@ const CFG = Object.freeze({
   MAX_AWAY:3600000,            // No unattended work beyond a single growth cycle
 });
 const CROPS={
-  carrot:{name:'Морковь',icon:'carrot',price:3,seed:0,ms:58000,bonus:2,acc:'морковь',how:'Потяни вверх за ботву',shade:'#ed8e31'},
-  wheat:{name:'Пшеница',icon:'wheat',price:2,seed:0,ms:46000,bonus:1,acc:'пшеницу',how:'Веди серп поперёк колосьев',shade:'#e9ac30'},
-  potato:{name:'Картофель',icon:'potato',price:5,seed:6,ms:89000,bonus:3,acc:'картофель',how:'Подкапывай кусты движением вверх',shade:'#d49e50'},
-  beet:{name:'Свёкла',icon:'beet',price:6,seed:12,ms:111000,bonus:2,acc:'свёклу',how:'Потяни за листья вверх',shade:'#bf4270'}
+  carrot:{name:'Морковь',icon:'carrot',price:3,seed:0,ms:180000,bonus:2,acc:'морковь',how:'Потяни вверх за ботву',shade:'#ed8e31'},
+  wheat:{name:'Пшеница',icon:'wheat',price:2,seed:0,ms:120000,bonus:1,acc:'пшеницу',how:'Веди серп поперёк колосьев',shade:'#e9ac30'},
+  potato:{name:'Картофель',icon:'potato',price:5,seed:6,ms:270000,bonus:3,acc:'картофель',how:'Подкапывай кусты движением вверх',shade:'#d49e50'},
+  beet:{name:'Свёкла',icon:'beet',price:6,seed:12,ms:360000,bonus:2,acc:'свёклу',how:'Потяни за листья вверх',shade:'#bf4270'}
 };
 const GOODS={
   ...CROPS, flour:{name:'Мука',icon:'sack',price:5},
@@ -80338,7 +80341,7 @@ function makeFarm(){
   const last=makeBed('wheat',-CROPS.wheat.ms*.31);
   return {version:3,now:0,begun:false,coins:CFG.START,earned:0,spent:0,carry:0,
     beds:[first,makeBed(),last,null], stock:Object.fromEntries(Object.keys(GOODS).map(k=>[k,0])),
-    upgrades:{},next:[0,0,0],pinned:null,milestone:false,seenFair:false,unlockAll:false,
+    upgrades:{},wellAt:0,next:[0,0,0],pinned:null,milestone:false,seenFair:false,unlockAll:false,
     turn:0,grind:0,wash:null,worker:null,tree:{picked:mask(APPLES.length),until:0},
     sheep:{trim:mask(FLEECE.length),until:0},stats:{orders:0,harvest:0,fruit:0,field:0,flour:0,wool:0,wash:0,actions:0}};
 }
@@ -80362,11 +80365,15 @@ function eachTill(b,p){
   if(n===b.soil.length)b.phase='furrow';
   if(r===b.rows.length)b.phase='sow';
 }
-function growth(f,b,k){
+// The well speeds up only work done after the purchase. A prospective
+// bonus can be priced in equivalent dry growth time without changing the clock.
+function growth(f,b,k,extraMs=0){
   if(!b||b.phase!=='grow')return 0;
-  const rate=(f.upgrades.well?CFG.WELL_RATE:1)/CROPS[b.crop].ms;
-  const when=b.waterAt[k];
-  return clamp((f.now-b.since)*rate+(when===null?0:CFG.WATER_SKIP+(f.now-when)*rate*(CFG.WATER_RATE-1)));
+  if(b.initial)return 1;
+  const duration=CROPS[b.crop].ms,when=b.waterAt[k];
+  const elapsed=from=>f.now-from+(f.upgrades.well?Math.max(0,f.now-Math.max(from,f.wellAt||0))*(CFG.WELL_RATE-1):0);
+  const watered=when===null?0:duration*CFG.WATER_SKIP+elapsed(when)*(CFG.WATER_RATE-1);
+  return clamp((elapsed(b.since)+watered+Math.max(0,extraMs))/duration);
 }
 function mature(f,b){return b?.phase==='grow'?b.picked.reduce((n,x,k)=>n+(!x&&growth(f,b,k)>=1?1:0),0):0;}
 function wetCount(b){return b.waterAt.filter(t=>t!==null).length;}
@@ -80447,6 +80454,7 @@ function act(f,a){
       if(!own(SHOP,id)||f.upgrades[id]||!pay(f,SHOP[id].price))return null;
       f.upgrades[id]=true;
       if(id==='bed')f.beds[3]=makeBed();
+      if(id==='well')f.wellAt=f.now;
       break;
     }
     case 'pin':{
@@ -80637,12 +80645,12 @@ function finishContact(f,g,emit){
   }
   if(completed){g.done=true;emit('finish',null,0,t);}
 }
-function moveStroke(f,g,p,emit=()=>{}){
+function moveStroke(f,g,p,emit=()=>{},pour=false){
   if(!g||g.done||!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite))return 0;
   const t=g.tool,b=f.beds[g.site],k=g.grab,a=g.p,prior=g.changed;
   if(b&&(g.cycle!==b.cycle||g.crop!==b.crop))return 0;
   const travel=dist(a,p);
-  if(!g.started&&travel<CFG.DRAG)return 0;
+  if(!g.started&&travel<CFG.DRAG&&!(pour&&t==='water'))return 0;
   if(!tasks(f,g.site).includes(t))return 0;
   g.length+=travel;g.p=p.slice();
   const first=!g.started;g.started=true;
@@ -80749,6 +80757,7 @@ function reloadFarm(raw){
     !Object.keys(GOODS).every(k=>integer(f.stock[k]))||!Array.isArray(f.next)||f.next.length!==3||
     !f.next.every((v,k)=>integer(v)&&v<ORDERS[k].length)||!Number.isFinite(f.turn)||!Number.isFinite(f.grind)||
     !validMask(f.tree?.picked,APPLES.length)||!validMask(f.sheep?.trim,FLEECE.length))return null;
+  if(f.wellAt!==undefined&&(!Number.isFinite(f.wellAt)||f.wellAt<0||f.wellAt>f.now))return null;
   if(f.pinned===undefined)f.pinned=null;
   if(f.pinned!==null&&!order(f,f.pinned))return null;
   if(f.carry===undefined)f.carry=0; // Earlier v3 saves predate fractional stall credit.
@@ -81826,6 +81835,84 @@ const Soil=(()=>{
 </script>
 <script>
 'use strict';
+// A new touch supplies a handle for the existing tool. Only the displacement
+// steers it. Soil work uses a fixed local plane so changes in height cannot
+// feed back into the cursor while the finger stays still.
+const FarmAim=(()=>{
+  const home={
+    till:[.007,1.42],water:[-.135,1.42],scrub:[-.73,.95],shear:[.39,.86],
+    sow:[-.019,1.18],harvest:[.055,1.25]
+  };
+  const rest=t=>(home[t]||home.till).slice();
+  const relative=(f,i,t)=>t==='till'||t==='water'||t==='scrub'||t==='shear'||
+    (t==='harvest'&&f.beds[i]?.crop==='wheat');
+
+  function create(view){
+    let current=null;
+    function project(p){
+      return view.project(current.site,p,current.height).slice(0,2);
+    }
+    function bounds(p){
+      const {tool,limit}=current;
+      const z=clamp(p[1],-limit,limit);
+      let half=CFG.W/2-.022;
+      if(tool==='scrub')half=Math.sqrt(1.37**2-z*z);
+      if(tool==='shear')half=1.09*Math.sqrt(1-(z/1.49)**2);
+      return [clamp(p[0],-half,half),z];
+    }
+    function point(pixel){
+      const {site,height,limit,p}=current;
+      const [x,y]=pixel,edge=CFG.AIM_MARGIN;
+      const min=project([0,-limit])[1],max=project([0,limit])[1];
+      const world=view.local(site,clamp(x,edge,view.rig.width-edge),clamp(y,min,max),height);
+      return world&&world.every(Number.isFinite)?bounds(world):p.slice();
+    }
+    function sync(f,i,t){
+      if(!relative(f,i,t)){current=null;return null;}
+      if(current?.site!==i||current.tool!==t||current.cycle!==f.beds[i]?.cycle){
+        const height=typeof i==='number'?.028:i==='sheep'?-.123:.13;
+        const limit=t==='scrub'?1.24:t==='shear'?1.29:CFG.D/2-.046;
+        current={site:i,tool:t,cycle:f.beds[i]?.cycle,p:rest(t),height,limit};
+      }
+      return current;
+    }
+    function steer(dx,dy){
+      if(!current)return null;
+      if(dx||dy){
+        const [u,v]=project(current.p);
+        current.p=point([u+dx*CFG.AIM_GAIN,v+dy*CFG.AIM_GAIN]);
+      }
+      return current.p.slice();
+    }
+    function screen(){
+      if(!current)return null;
+      return project(current.p);
+    }
+    // A suggested gesture consists of a way to the start, then a sweep.
+    // Invert gain to show the finger path. Place it clear of the HUD so even
+    // the near corners can be reached without starting on a control.
+    function suggestion(path){
+      const from=screen(),ends=path.map(p=>project(point(project(bounds(p)))));
+      if(dist(from,ends.at(-1))<dist(from,ends[0]))ends.reverse();
+      const plan=[from,...ends.filter(p=>dist(p,from)>.4)];
+      if(plan.length<2)return null;
+      const delta=plan.map(([x,y])=>[(x-from[0])/CFG.AIM_GAIN,(y-from[1])/CFG.AIM_GAIN]);
+      const origin=[view.rig.width*.5,view.rig.height*.605].map((c,j)=>{
+        const axis=delta.map(a=>a[j]),lo=Math.min(...axis),hi=Math.max(...axis);
+        return clamp(c-(lo+hi)/2,(j?72:22)-lo,(j?view.rig.height-110:view.rig.width-22)-hi);
+      });
+      return {site:current.site,tool:current.tool,relative:true,
+        path:[current.p.slice(),...plan.slice(1).map(point)],
+        pixels:delta.map(([x,y])=>[origin[0]+x,origin[1]+y]),contact:plan};
+    }
+    return {get current(){return current;},sync,screen,steer,suggestion,clear(){current=null;}};
+  }
+  return {create,rest,relative};
+})();
+
+</script>
+<script>
+'use strict';
 // A tool's local origin is the point of contact, never the centre of its bounding box.
 const Implements=(()=>{
   const {T,Kit,group,color,shade,mesh,attach,instances,point,axis,matte}=Shapes;
@@ -82071,7 +82158,6 @@ const TouchFX=(()=>{
     const node=group(),pile=group(node),air=group(node),cloud=group(node),hand=group(node);
     const water=spray(node),rng=mulberry32(CFG.SEED+442);
     const r=(a,b)=>mix(a,b,rng());
-    const homes={water:[-.135,1.42],sow:[-.019,1.18],scrub:[-.73,.95],shear:[.39,.86],harvest:[.055,1.25]};
     const grain=new Kit().ball([0,0,0],[.69,.55,1],'ffffff',6).geometry();
     const pool=instances(cloud,[['mud',Soil.crumb(),320],['seed',grain,132],['suds',grain,126]],Shapes.matte,false);
     pool.set.get('mud').material=Paint.mats.grit;
@@ -82098,7 +82184,7 @@ const TouchFX=(()=>{
       const newKey=t+'-'+name+'-'+style;
       if(key===newKey)return;
       tool=t;key=newKey;hand.clear();prop=null;held=false;mirror=1;
-      target=homes[t]||[.007,1.42];released=null;
+      target=FarmAim.rest(t);released=null;
       if(name){
         prop=Implements.artifact(name,style);hand.add(prop);
         prop.name=name;
@@ -82127,7 +82213,8 @@ const TouchFX=(()=>{
       attach(bag,item,[R*Math.sin(a),id==='wheat'?.093:.246+.018*(n%3),R*Math.cos(a)],[.52*Math.cos(a),a,.71*Math.sin(a)],scale);
     }
     function down(g,time){
-      target=g.p.slice();lastAt=startAt=time;held=true;mirror=target[0]>.25?-1:1;
+      target=g.p.slice();lastAt=startAt=time;held=true;
+      if(!g.relative)mirror=target[0]>.25?-1:1;
       stir=0;released=null;turn=0;nextSplash=time;
     }
     function toss(type,p,n,time,force=1,motion=null){
@@ -82191,8 +82278,9 @@ const TouchFX=(()=>{
         log('fx.start',fx,id||'weed');
       }
     }
-    function tick(time,g){
+    function tick(time,g,cursor){
       if(!area)return;
+      if(cursor){target=cursor.p;released=null;mirror=1;}
       const active=held&&g,move=clamp(1-(time-lastAt-28)/130);
       const elapsed=active?time-startAt:0;
       const wet=!!(prop?.name==='can'&&active&&g.started&&!g.done);
@@ -82200,7 +82288,7 @@ const TouchFX=(()=>{
         prop.visible=!bag||tool==='harvest'||!!active;
         const lift=active?0:.052,rest=disabled?0:lift*Math.sin(time*.0028)*.16;
         if(!active&&released&&time-ended>470){
-          const home=homes[tool]||[.007,1.42],d=disabled?1:clamp((time-ended-470)/580);
+          const home=FarmAim.rest(tool),d=disabled?1:clamp((time-ended-470)/580);
           target=between(released,home,d*d*(3-2*d));
           if(d===1)released=null;
         }
@@ -82213,7 +82301,10 @@ const TouchFX=(()=>{
         prop.scale.x=mirror;
         if(slope)prop.rotation.set(.073+.033*swing,.139*mirror+.11*turn*move,-turn*.093*move);
         else if(prop.name==='bag')prop.rotation.z=active?-.37-.14*swing:.038;
-        else if(prop.name==='can')prop.rotation.z=active?-.028:.16;
+        else if(prop.name==='can'){
+          const right=clamp((p[0]-.035)/.50);
+          prop.rotation.set(0,-2.61*right*right*(3-2*right),active?-.028:.16,'YXZ');
+        }
         else if(prop.name==='shears'){
           prop.rotation.y=-.66*mirror+turn*.13;prop.rotation.x=-.077;
           prop.children.forEach((v,j)=>v.rotation.y=(j?1:-1)*(-.09+.18*Math.sin(stir*12)));
@@ -83100,6 +83191,22 @@ const FarmView=(()=>{
       const dot=Shapes.mesh(new T.CircleGeometry(1,11),material,false,false);
       group.add(dot);dot.renderOrder=31;return dot;
     });
+    // The small stationary circle marks the tool, independently of the
+    // animated cue that demonstrates the motion of the player's thumb.
+    const tip=Shapes.group(scene);
+    for(const [geo,mat,z] of [[new T.RingGeometry(.72,1.13,32),edge,34],
+      [new T.RingGeometry(.82,1,32),material,35],[new T.CircleGeometry(.18,15),material,36]]){
+      const o=Shapes.mesh(geo,mat,false,false);tip.add(o);o.renderOrder=z;
+    }
+    function aim(meta,cursor,rig,held){
+      tip.visible=!!(meta&&cursor&&!held);
+      if(!tip.visible)return;
+      const p=cursor.p;
+      tip.position.set(p[0],cursor.height,p[1]).applyMatrix4(meta.anchor.matrixWorld);
+      const z=rig.camera.worldToLocal(tip.position.clone()).z;
+      tip.quaternion.copy(rig.camera.quaternion);
+      tip.scale.setScalar(-z*Math.tan(rig.camera.fov*Math.PI/360)*22/rig.height);
+    }
     let moving=true;
     function set(meta,hint,time,rig,still){
       if(!hint?.pixels?.length||!meta){group.visible=false;moving=false;return;}
@@ -83129,7 +83236,7 @@ const FarmView=(()=>{
         d.position.copy(l);d.quaternion.copy(rig.camera.quaternion);d.scale.setScalar(s);
       }
     }
-    return {set,get moving(){return moving;}};
+    return {set,aim,get moving(){return moving;}};
   }
   async function create(canvas){
     const rig=cameraRig(canvas);
@@ -83163,7 +83270,7 @@ const FarmView=(()=>{
       else {current=to.slice();apply(to);}
       return true;
     }
-    function refresh(f,t,g,time,hint){
+    function refresh(f,t,g,time,hint,cursor){
       const shadows=flight||g!=null||lastShadow<time-133||tool!==t||effects.busy;
       if(flight){
         const s=clamp((time-began)/duration),u=s*s*s*(10-15*s+6*s*s);
@@ -83175,9 +83282,10 @@ const FarmView=(()=>{
       const area=areas[site];
       if(area&&!flight){
         effects.choose(site,area,t,f,time,reduced);
-        tool=t;effects.tick(time,g);
+        tool=t;effects.tick(time,g,cursor);
       }
       guide.set(area,flight?null:hint,time,rig,reduced);
+      guide.aim(area,flight?null:cursor,rig,!!g||!!hint);
       rig.render(shadows);if(shadows)lastShadow=time;
     }
     function project(id,p=[0,0],h){
@@ -83399,7 +83507,8 @@ const FarmUI=(()=>{
       if(t==='feed')bar=home+btn('feed','Покормить '+pic('wheat',21)+CFG.FEED,'chip',f.stock.wheat>=CFG.FEED?'':'disabled');
       else badge=pic('wool',22)+f.stock.wool;
     }
-    return '<div class="workdock"><div class="hint">'+(badge?'<span class="gain">'+badge+'</span>':'')+'<span>'+hint+'</span></div>'+
+    const steer=FarmAim.relative(f,i,t)?'<small>Веди пальцем в любом месте экрана</small>':'';
+    return '<div class="workdock"><div class="hint">'+(badge?'<span class="gain">'+badge+'</span>':'')+'<span>'+hint+steer+'</span></div>'+
       (bar?'<div class="actions'+(all.length===4?' four':'')+'">'+bar+'</div>':'')+'</div>';
   }
 
@@ -83460,7 +83569,8 @@ const FarmUI=(()=>{
   }
   function help(){
     return [
-      ['hoe','Выбери грядку','Проведи по сухим комьям, затем прочерти два продольных ряда.'],
+      ['hoe','Выбери грядку','Тяпкой, лейкой, серпом, щёткой и ножницами удобно управлять из любой точки. Отпусти палец и продолжай с другого края. Инструмент останется на месте.'],
+      ['hand','Веди по земле','Когда земля разрыхлена, прочерти пальцем две борозды вдоль грядки. Посев и окучивание тоже делай прямо по ряду.'],
       ['tree','Посади что хочешь','Выбери семена и веди пакетиком по бороздам. Плата за всю грядку спишется с первым семечком.'],
       ['can','Ухаживай за посадками','Полив ускоряет рост у корней. Удали жёлтые сорняки и окучь оба ряда до сбора, чтобы получить больше. Урожай не пропадёт.'],
       ['basket','Собирай вручную','Потяни вверх за листья. Картошку подкопай, а пшеницу срежь движением поперёк колосьев.'],
@@ -83542,7 +83652,7 @@ function log(kind,name,info=''){
 // Hands-on work and the offline solver use the same commands and the same stroke sampler.
 async function startFarm(){
   const canvas=document.getElementById('cv'),frame=document.getElementById('frame');
-  const view=await FarmView.create(canvas),ui=FarmUI.create(view);
+  const view=await FarmView.create(canvas),ui=FarmUI.create(view),aim=FarmAim.create(view);
   const read=k=>{try{return JSON.parse(localStorage.getItem(k));}catch{return null;}};
   const write=(k,data)=>{try{localStorage.setItem(k,JSON.stringify(data));return true;}catch{return false;}};
   const storedPrefs=read(CFG.SAVE+'.prefs');
@@ -83625,7 +83735,7 @@ async function startFarm(){
     if(held)release();
     if(ui.open)modal();
     if(id!=='farm')startClock();
-    site=id;tool='';ui.clearNotice();
+    site=id;tool='';aim.clear();ui.clearNotice();
     resetHint();syncTool(true);view.go(site,performance.now(),instant);
     SFX.ambience(site,!!f.upgrades.well);
     log('screen',String(site));schedule();staleUI=true;return true;
@@ -83757,7 +83867,8 @@ async function startFarm(){
     if(held||ui.open||view.flight)return;
     resetHint();clock();syncTool();
     if(site==='farm'){held={id,x,y,lastX:x,lastY:y,at:time};return;}
-    let p=mapPoint(x,y);
+    const brush=aim.sync(f,site,tool);
+    let p=brush?brush.p.slice():mapPoint(x,y);
     if(!p)return;
     const options=pullPoints();
     if(options){
@@ -83779,24 +83890,30 @@ async function startFarm(){
       }
       return;
     }
-    held={g,id,x,y,lastX:x,lastY:y,at:time,moved:false,pull:!!options};
+    held={g,id,x,y,lastX:x,lastY:y,at:time,moved:false,pull:!!options,relative:!!brush};
+    g.relative=!!brush;
     view.effects.down(g,time);
     const mat=tool==='harvest'?({potato:'soil',wheat:'slice'}[g.crop]||'leaf'):sounds[tool];
-    SFX.start(mat,x*400/view.rig.width);
+    const tip=(brush?aim.screen()[0]:x)*400/view.rig.width;
+    SFX.start(mat,tip);
     log('input','down',{site,tool,p});
     log('fx.start','contact',tool);
+    if(tool==='water'){
+      if(moveStroke(f,g,p,emit,true))schedule();
+      if(g.done)SFX.stop();else SFX.glide(tip,0,true);
+    }
   }
   function drag(x,y,time){
     const h=held;
     if(!h)return;
     const distance=Math.hypot(x-h.x,y-h.y);
-    if(!h.moved&&distance<7)return;
+    if(!h.moved&&distance<(h.relative?2:7))return;
     h.moved=true;
     const g=h.g;
     if(!g||g.done)return;
     const dx=x-h.x,dy=y-h.y;
     const scale=clamp(view.rig.width*.236,72,109);
-    let p=h.pull?[g.p0[0]+dx/scale,g.p0[1]+dy/scale]:mapPoint(x,y);
+    const p=h.relative?aim.steer(x-h.lastX,y-h.lastY):h.pull?[g.p0[0]+dx/scale,g.p0[1]+dy/scale]:mapPoint(x,y);
     if(!p)return;
     if(g.tool==='furrow'&&Math.abs(g.p0[0])>.13&&Math.abs(p[0])<.17)p[0]=.17*Math.sign(g.p0[0]);
     const old=g.p.slice(),travel=Math.hypot(x-h.lastX,y-h.lastY);
@@ -83805,7 +83922,8 @@ async function startFarm(){
     if(amount){schedule();dirty=true;}
     if(dist(g.p,old)>.0001){
       view.effects.drag(g,old,time,amount);
-      SFX.glide(x*400/view.rig.width,travel/Math.max(7,time-h.at)*1000,amount>0||g.grab>=0,g.pull);
+      const tip=h.relative?aim.screen()[0]:x;
+      SFX.glide(tip*400/view.rig.width,travel/Math.max(7,time-h.at)*1000,amount>0||g.grab>=0,g.pull);
     }
     if(g.done)SFX.stop();
     h.at=time;h.lastX=x;h.lastY=y;dirty=true;
@@ -83830,25 +83948,23 @@ async function startFarm(){
   }
 
   function suggestion(){
-    if(site==='farm'||!tool)return null;
+    if(site==='farm'||!tool||view.flight)return null;
     const clampPixel=([x,y])=>[clamp(x,16,view.rig.width-16),clamp(y,70,view.rig.height-75)];
-    if(tool==='till'){
-      // Near corners can be outside the viewport. Ray-cast the *visible* sweep
-      // back onto the soil and try it with the real sampler on a private copy.
-      // Keep the first worthwhile stroke, or the best small patch still reachable.
+    if(tool==='till'&&aim.current){
+      // Try the same paths the thumb can actually reach, including its trip
+      // from the last position. Missing crumbs just outside the picture wait.
       let best=null,credit=0;
       for(const path of tillLines(f,f.beds[site])){
-        const pixels=path.map(p=>clampPixel(view.project(site,p)));
-        const points=list(12,k=>mapPoint(...between(pixels[0],pixels[1],k/11)));
-        if(points.includes(null))continue;
-        const copy=clone(f),change=follow(copy,site,tool,points);
-        if(change>credit){best={site,tool,path,pixels};credit=change;}
-        if(change>=12||copy.beds[site].phase!=='till')return {site,tool,path,pixels};
+        const motion=aim.suggestion(path);if(!motion)continue;
+        const copy=clone(f),change=follow(copy,site,tool,motion.path);
+        if(change>credit){best=motion;credit=change;}
+        if(change>=12||copy.beds[site].phase!=='till')return motion;
       }
       return best;
     }
     const path=nextPath(f,site,tool);
     if(!path||path.length<2)return null;
+    if(aim.current)return aim.suggestion(path);
     const amount=pullPoints();
     const world=path.map(p=>view.project(site,p));
     if(amount){
@@ -83888,8 +84004,9 @@ async function startFarm(){
     clock(time);syncTool();
     if(f.milestone&&!f.seenFair&&!ui.open&&!held&&!view.flight)modal('fair');
     SFX.tick();
+    const cursor=aim.sync(f,site,tool);
     const h=guide(time);
-    view.refresh(f,tool,held?.g||null,time,h);
+    view.refresh(f,tool,held?.g||null,time,h,cursor);
     ui.draw(f,site,tool,prefs,staleUI);staleUI=false;
     lastDraw=time;dirty=false;
   }
@@ -83936,6 +84053,7 @@ async function startFarm(){
       view.effects.drag(g,prev,performance.now(),amount);
       if(g.done)break;
     }
+    if(aim.current&&t===aim.current.tool)aim.current.p=g.p.slice();
     view.effects.up(performance.now());syncTool(true);resetHint();save();loop(performance.now(),true);
     return g.changed;
   }
@@ -83947,6 +84065,7 @@ async function startFarm(){
     const s=clone(f);
     return {...s,site,screen:ui.open||site,tool,tools:tasks(f,site),flight:view.flight,hints:prefs.hints,muted:prefs.mute,
       ready:f.beds.map(b=>mature(f,b)),pinnedOrder:pinnedOrder(f),offers:[0,1,2].map(n=>order(f,n)),gesture:held?.g?.tool||null,
+      aim:aim.current?{point:aim.current.p.slice(),screen:aim.screen(),gain:CFG.AIM_GAIN}:null,
       stockCount:sum(Object.values(f.stock)),viewport:[view.rig.width,view.rig.height],render:view.rig.stats,speed:scale};
   }
   function hash(){
@@ -83984,16 +84103,28 @@ async function startFarm(){
     speed:n=>{clock();calibrate();if(Number.isFinite(n))scale=clamp(n,.5,4);return scale;},
     get G(){return f;},get V(){return view;},CFG
   };
+  // Mobile Safari can claim navigation before the first move is dispatched.
+  // Reserve only touches in the game. Scrolling sheets and native Back remain available.
+  function keepGameSwipe(e){
+    if(!e.cancelable||ui.open||!frame.contains(e.target))return;
+    if(e.target.closest?.('button,a,input,select,textarea,#overlay,#loading'))return;
+    const x=e.changedTouches?.[0]?.clientX;
+    if(e.target===canvas||x<30||x>innerWidth-30)e.preventDefault();
+  }
+  document.addEventListener('touchstart',keepGameSwipe,{capture:true,passive:false});
+  canvas.addEventListener('contextmenu',e=>e.preventDefault());
   canvas.addEventListener('pointerdown',press);
   canvas.addEventListener('pointermove',move);
-  for(const name of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(name,end);
+  canvas.addEventListener('lostpointercapture',end);
+  for(const name of ['pointerup','pointercancel'])window.addEventListener(name,end);
+  document.addEventListener('pointerup',e=>{if(e.isTrusted&&e.pointerType!=='mouse')SFX.init();},{capture:true,passive:true});
   frame.addEventListener('click',e=>{
     const button=e.target.closest('button[data-act]');
     if(button&&!button.disabled){dispatch(button.dataset.act);return;}
     if(e.target.id==='overlay')dispatch('close');
   });
   document.addEventListener('visibilitychange',visibility);
-  window.addEventListener('pagehide',save);
+  window.addEventListener('pagehide',()=>{if(held)release();save();});
   window.addEventListener('pageshow',()=>{if(hiddenAt&&!document.hidden)visibility();});
   window.addEventListener('blur',()=>{if(held)release();});
   window.addEventListener('resize',resize);
