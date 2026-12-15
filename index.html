@@ -85374,10 +85374,11 @@ const Valley=(()=>{
       Botany.frond(crown,'canopy',[d*Math.sin(a),top?.125:-.734,d*Math.cos(a)],a,
         top?.63:.598,top?.952:1.13,top?1.39:1.41,top?'eff198':'b2cd90',.261,.758*Math.sin(i+1),2);
     }
-    const whorl=instances(far,[['twig',crown.geometry(),2850]],Paint.mats.frond,false);
-    const depth=instances(far,[['crown',bead(6),1240]],new T.MeshLambertMaterial(),false);
+    const count=1240;
+    const whorl=instances(far,[['twig',crown.geometry(),3*count]],Paint.mats.frond,false);
+    const depth=instances(far,[['crown',bead(6),count]],new T.MeshLambertMaterial(),false);
     const clearings=Object.values(plots);
-    for(let i=0;i<1240;i++){
+    for(let i=0;i<count;i++){
       const x=86*r()-43,z=64*r()-47;
       if(Math.abs(x)<12.862&&z<9.753&&z>-15.72||path(x,z)>.061||Math.abs(z-river(x))<1.484||
           clearings.some(([u,,v])=>(x-u)**2+(z-v)**2<6.45))continue;
@@ -89436,16 +89437,14 @@ const WaterDrive=(()=>{
         m.trim.bar([-.179,.052,.044],[.133,.063,-.03],.009,'e1c276');
         for(let i=0;i<5;i++)for(const s of [-1,1])
           m.body.ball([-.079+.047*i,.071,s*.033+.02-.009*i],[.046,.026,.021],'ffcf66',9,[0,.17-s*.62,0]);
+      }else if(kind==='juice'){
+        for(const s of [-1,1])m.shiny.ball([s*.042,.075,0],[.081,.066,.081],'e44728',12);
+        m.wood.bar([.076,.097,-.006],[.159,.102,-.044],.013,'452713');
+        m.body.ball([.132,.101,.027],[.067,.022,.035],'97ba36',9,[0,-.52,0]);
       }else{
-        if(kind==='juice'){
-          for(const s of [-1,1])m.shiny.ball([s*.042,.075,0],[.081,.066,.081],'e44728',12);
-          m.wood.bar([.076,.097,-.006],[.159,.102,-.044],.013,'452713');
-          m.body.ball([.132,.101,.027],[.067,.022,.035],'97ba36',9,[0,-.52,0]);
-        }else{
         m.shiny.ball([-.04,.071,0],[.102,.067,.077],'d23057',12);
         m.body.bar([-.091,.081,0],[-.182,.058,.031],.039,'b4264a',.004);
         for(let i=-1;i<=1;i++)m.body.ball([.089,.079,i*.046],[.073,.026,.025],'749442',9,[0,-i*.45,0]);
-        }
       }
       m.finish();
     }
@@ -89473,7 +89472,7 @@ const WaterDrive=(()=>{
     k.trim.bar([0,.377,-1.286],[0,.377,-1.217],.151,'ca8d41',.152,20);
     k.steel.block([0,.268,-1.133],[.342,.363,.177],'4a5749',.041);
     k.trim.cylinder([0,.459,-1.133],.102,.048,'ca9a51',.088,16);
-    for(const [x,z] of [[-.655,.69],[.072,.79]]){
+    for(const {socket:[x,z]} of [MOTORS.flour,MOTORS.sugar,MOTORS.juice]){
       k.steel.bar([x,-.325,z],[x,.16,z],.086,'413a31');
       k.steel.bar([x,-.304,z],[x-1.621,-.344,z+.215],.069,'413a31');
     }
@@ -90711,8 +90710,24 @@ const PantryUI=({pic,icon,face,btn,coins,line,action,names,cropTarget,progressDo
     if(id==='candy')rows.push({ready:!!bins.candy.free,html:actionRow('candy','Anna','Keep a sample or give one','site:candy',coins(quote(f,CFG.MINT_PAY).amount))});
     if(id==='glass')rows.push({ready:f.glass.stage==='pane',html:actionRow('mint','Mint frame','One glass pane','site:mint')});
     if(f.stock[id])rows.push({ready:true,html:actionRow(id,'Sell','Choose quantity','sale:'+id,coins(valueOfGoods(f,{[id]:1})))});
-    return rows.sort((a,b)=>Number(b.ready)-Number(a.ready)).map(r=>r.html).join('')||
-      '<p>Keep in the pantry or sell at the market.</p>';
+    // One more layer is enough to discover jam from an apple, or a
+    // fruit loaf from a plum. Never count the same pear in two branches.
+    const via=[];
+    if(FRUIT.includes(id)){
+      for(const [dest,item] of Object.entries(CATALOG)){
+        const key=SWAPPABLE.find(k=>item.inputs[k]);
+        if(!key||id in item.inputs)continue;
+        const needs=ingredients(dest,1,f),n=Math.max(0,needs[key]-bins[key].free-bins[key].incoming);
+        delete needs[key];
+        if(n)needs[id]=(needs[id]||0)+ingredients(key,n,id)[id];
+        const missing=Object.entries(needs).filter(([k,num])=>num>bins[k].free)
+          .map(([k,num])=>(num-bins[k].free)+' '+label(k).toLowerCase());
+        const note='Via '+label(key).toLowerCase()+(missing.length?' · Need '+missing.join(' + '):'');
+        via.push(actionRow(dest,item.name,note,'readFruit:'+key+':'+id+':'+dest));
+      }
+    }
+    const direct=rows.sort((a,b)=>Number(b.ready)-Number(a.ready)).map(r=>r.html).join('');
+    return direct+via.join('')||'<p>Keep in the pantry or sell at the market.</p>';
   }
   function teaCost(f){
     const q=f.orchard.tea;
@@ -90883,7 +90898,7 @@ const ValleyUI=(()=>{
     function hub(f,site){
       const rig=view.rig;
       const link=f.pinned!==null?goalStep(f)[0]:null;
-      const dest=site==='valley'&&link?home(link)||'farm':site==='slope'&&home(link)==='bank'?'bank':
+      const dest=site==='valley'&&link?home(link)||(['pantry','orders'].includes(link)?null:'farm'):site==='slope'&&home(link)==='bank'?'bank':
         site==='bank'&&home(link)==='slope'?'slope':link;
       const labels=places[site].map(([to,title,id,pos])=>{
         const isMap=site==='valley',[px,py]=rig.screen(...pos);
@@ -92139,7 +92154,7 @@ async function startFarm(){
   }
   function dispatch(input){
     if(held?.g)return;
-    const [id,key,arg]=input.split(':');
+    const [id,key,arg,dest]=input.split(':');
     resetHint();
     if(id!=='mute')SFX.ui(['yard','close'].includes(id));
     log('input','button',input);
@@ -92158,7 +92173,10 @@ async function startFarm(){
         break;
       }
       case 'source':case 'readFruit':
-        if(command({type:'source',id:key,fruit:arg},false)&&id==='readFruit')dispatch('read:'+key+':from');
+        if(command({type:'source',id:key,fruit:arg},false)&&id==='readFruit'){
+          const page=productGoal(dest)&&CATALOG[dest].inputs[key]?dest:key;
+          dispatch('read:'+page+':from');
+        }
         break;
       case 'process':case 'returnFruit':case 'keepFruit':case 'fruitChoice':
         if(fruitStation(key)===site)command({type:id,id:key,trial:arg==='trial'},false);
